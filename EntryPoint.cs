@@ -17,11 +17,9 @@ namespace outfitToggler
         private static MenuPool _pool;
         private static UIMenu _mainMenu;
         private static Keys _keyBinding;
-        private static Keys _gloveKey;
-        private static Keys _glassKey;
-        private static Keys _hatKey;
-        private static Keys _visorKey;
         private static Keys _modifierKey;
+        // Indexed by the clothing action ID used in MenuItemMap (1 through 17).
+        private static readonly Keys[] _quickKeys = new Keys[18];
         private static bool _isToggle;
         private static bool _enableQuickKey;
         private static bool _useModifierKey;
@@ -76,6 +74,36 @@ namespace outfitToggler
             { "Jacket",   16 },
             { "Bag O/C",  17 },
         };
+        // Keep the original setting names for existing user configurations.
+        private static readonly Dictionary<int, string> QuickKeySettings = new()
+        {
+            { 1,  "toggHair" },
+            { 2,  "toggBag" },
+            { 3,  "toggGlasses" },
+            { 4,  "toggEar" },
+            { 5,  "toggNecklace" },
+            { 6,  "toggBracelet" },
+            { 7,  "toggWatch" },
+            { 8,  "toggVest" },
+            { 9,  "toggMask" },
+            { 10, "toggShoes" },
+            { 11, "toggHat" },
+            { 12, "toggGloves" },
+            { 13, "toggPants" },
+            { 14, "toggShirt" },
+            { 15, "toggVisor" },
+            { 16, "toggJacket" },
+            { 17, "toggBagOpenClose" }
+        };
+
+        // The original quick keys remain usable even if their INI entries are missing.
+        private static readonly Dictionary<int, string> DefaultQuickKeys = new()
+        {
+            { 3,  "V" },
+            { 11, "H" },
+            { 12, "G" },
+            { 15, "U" }
+        };
         #endregion
 
         #region Initialisation
@@ -93,18 +121,31 @@ namespace outfitToggler
 
             _isToggle       = ini.ReadBoolean("Keybindings", "ToggleKey",       true);
             _enableQuickKey = ini.ReadBoolean("Keybindings", "EnableQuickKey",  true);
-            _useModifierKey = ini.ReadBoolean("Keybindings", "UseModifierKey",  true);
+            _useModifierKey = ini.ReadBoolean("Keybindings", "UseModifierKey",  false);
 
             _keyBinding  = ParseKey(kc, ini.ReadString("Keybindings", "openMenuBinding", "F6"));
-            _modifierKey = ParseKey(kc, ini.ReadString("Keybindings", "ModifierKey",     "LShiftKey"));
-            _glassKey    = ParseKey(kc, ini.ReadString("Keybindings", "toggGlasses",     "V"));
-            _gloveKey    = ParseKey(kc, ini.ReadString("Keybindings", "toggGloves",      "G"));
-            _hatKey      = ParseKey(kc, ini.ReadString("Keybindings", "toggHat",         "H"));
-            _visorKey    = ParseKey(kc, ini.ReadString("Keybindings", "toggVisor",       "U"));
+            _modifierKey = ParseKey(kc, ini.ReadString("Keybindings", "ModifierKey", "LShiftKey"));
+
+            foreach (var setting in QuickKeySettings)
+            {
+                string defaultKey = DefaultQuickKeys.TryGetValue(setting.Key, out string existingKey)
+                    ? existingKey
+                    : "None";
+                _quickKeys[setting.Key] = ParseKey(kc, ini.ReadString("Keybindings", setting.Value, defaultKey));
+            }
         }
 
-        private static Keys ParseKey(KeysConverter kc, string value) =>
-            (Keys)kc.ConvertFromString(value)!;
+        private static Keys ParseKey(KeysConverter kc, string value)
+        {
+            try
+            {
+                return (Keys)kc.ConvertFromString(value)!;
+            }
+            catch
+            {
+                return Keys.None;
+            }
+        }
 
         private static void LoadConfig()
         {
@@ -348,7 +389,11 @@ namespace outfitToggler
             {
                 lastDraw = current;
                 lastTex  = currentTex;
-                NativeFunction.Natives.SetPedPropIndex(ped, propSlot, map[current], currentTex, true);
+                int offProp = map[current];
+                if (offProp < 0)
+                    NativeFunction.Natives.ClearPedProp(ped, propSlot);
+                else
+                    NativeFunction.Natives.SetPedPropIndex(ped, propSlot, offProp, currentTex, true);
                 return true;
             }
 
@@ -443,7 +488,11 @@ namespace outfitToggler
                     break;
 
                 case 3:  // Glasses
-                    if (ToggleProp(1, ref _lastGlassesDraw, ref _lastGlassesTex))
+                    // A Glasses mapping lets the XML select an "off" prop instead of clearing it.
+                    bool glassesToggled = _mappings.Glasses.Male.Count > 0 || _mappings.Glasses.Female.Count > 0
+                        ? TogglePropMapped(1, _mappings.Glasses.Male, _mappings.Glasses.Female, ref _lastGlassesDraw, ref _lastGlassesTex)
+                        : ToggleProp(1, ref _lastGlassesDraw, ref _lastGlassesTex);
+                    if (glassesToggled)
                         PlayAnim("clothingspecs", "take_off", 51, 1400);
                     break;
 
@@ -539,10 +588,12 @@ namespace outfitToggler
 
                     if (modifierSatisfied)
                     {
-                        if (Game.IsKeyDown(_gloveKey)) SwitchClothing(12);
-                        if (Game.IsKeyDown(_glassKey)) SwitchClothing(3);
-                        if (Game.IsKeyDown(_hatKey)) SwitchClothing(11);
-                        if (Game.IsKeyDown(_visorKey)) SwitchClothing(15);
+                        foreach (var setting in QuickKeySettings)
+                        {
+                            Keys key = _quickKeys[setting.Key];
+                            if (key != Keys.None && Game.IsKeyDown(key))
+                                SwitchClothing(setting.Key);
+                        }
                     }
                 }
 

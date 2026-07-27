@@ -2,6 +2,8 @@
 bin/
 obj/
 SDK/
-Plugins/
+Plugins/*
+!Plugins/outfitMappings.xml
+!Plugins/outfitSettings.ini
 .idea/
 outfitToggler.sln.DotSettings.user

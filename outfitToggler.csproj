@@ -64,6 +64,9 @@
     <Compile Include="Visor.cs" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="Plugins\outfitSettings.ini">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Include="Plugins\outfitMappings.xml">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

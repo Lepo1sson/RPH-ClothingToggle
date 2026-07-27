@@ -48,6 +48,7 @@ namespace outfitToggler
         public OutfitComponentMappings Gloves { get; set; } = new();
         public OutfitComponentMappings Bags { get; set; } = new();
         public OutfitComponentMappings Jackets { get; set; } = new();
+        public OutfitComponentMappings Glasses { get; set; } = new();
         public OutfitComponentMappings Visor { get; set; } = new();
         public OutfitComponentMappings Hair { get; set; } = new();
     }
@@ -89,6 +90,11 @@ namespace outfitToggler
                 Gloves = ToRuntime(componentMap["Gloves"]),
                 Bags = ToRuntime(componentMap["Bags"]),
                 Jackets = ToRuntime(componentMap["Jackets"]),
+                // Optional to keep existing mapping files compatible.  When absent,
+                // glasses retain the original clear-prop behavior.
+                Glasses = componentMap.TryGetValue("Glasses", out var glasses)
+                    ? ToRuntime(glasses)
+                    : new OutfitComponentMappings(),
                 Visor = ToRuntime(componentMap["Visor"]),
                 Hair = ToRuntime(componentMap["Hair"])
             };
