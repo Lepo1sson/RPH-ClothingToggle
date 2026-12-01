@@ -7,3 +7,4 @@ Plugins/*
 !Plugins/outfitSettings.ini
 .idea/
 outfitToggler.sln.DotSettings.user
+libs/

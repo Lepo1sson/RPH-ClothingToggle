@@ -18,40 +18,29 @@ namespace outfitToggler
         private static UIMenu _mainMenu;
         private static Keys _keyBinding;
         private static Keys _modifierKey;
-        // Indexed by the clothing action ID used in MenuItemMap (1 through 17).
-        private static readonly Keys[] _quickKeys = new Keys[18];
+        // Indexed by the clothing action ID used in MenuItemMap.
+        private static readonly Dictionary<int, Keys> _quickKeys = new();
         private static bool _isToggle;
         private static bool _enableQuickKey;
         private static bool _useModifierKey;
-
-        // Config values (loaded from ini)
-        private static int _mShoes, _fShoes, _mPants, _fPants, _undershirt, _fShirt, _mShirt;
+        private const int FaceAction = 18;
 
         // Lookup maps (loaded from XML)
         private static OutfitMappingsData _mappings = new();
 
-        // Last-known prop state
-        private static int _lastHatDraw,      _lastHatTex;
-        private static int _lastGlassesDraw,  _lastGlassesTex;
-        private static int _lastEarDraw,      _lastEarTex;
-        private static int _lastWatchDraw,    _lastWatchTex;
-        private static int _lastBraceletDraw, _lastBraceletTex;
-        private static int _lastVisorDraw,    _lastVisorTex;
+        private struct ComponentToggleState
+        {
+            public (int Draw, int Texture, int Palette) Original;
+            public (int Draw, int Texture, int Palette) Off;
+        }
 
-        // Last-known variation state
-        private static int _lastMaskDraw,       _lastMaskTex;
-        private static int _lastBagDraw,        _lastBagTex;
-        private static int _lastBagsDraw,       _lastBagsTex;
-        private static int _lastHairDraw,       _lastHairTex;
-        private static int _lastNeckDraw,       _lastNeckTex;
-        private static int _lastVestDraw,       _lastVestTex;
-        private static int _lastShoesDraw,      _lastShoesTex;
-        private static int _lastPantsDraw,      _lastPantsTex;
-        private static int _lastGlovesDraw,     _lastGlovesTex;
-        private static int _lastJacketsDraw,    _lastJacketsTex;
-        private static int _lastShirtDraw,      _lastShirtTex;
-        private static int _lastUndershirtDraw, _lastUndershirtTex;
-        private static int _lastDecalDraw,      _lastDecalTex;
+        private static (int Draw, int Texture, int OffDrawable)? _lastHat, _lastGlasses, _lastEar;
+        private static (int Draw, int Texture, int OffDrawable)? _lastWatch, _lastBracelet, _lastVisor;
+
+        private static ComponentToggleState? _lastMask, _lastBag, _lastBags, _lastHair, _lastNeck, _lastVest;
+        private static ComponentToggleState? _lastShoes, _lastPants, _lastGloves, _lastJackets, _lastShirt;
+        private static ComponentToggleState? _lastUndershirt, _lastDecals, _lastFace, _lastArms;
+        private static bool _shirtRemovedUndershirt, _shirtRemovedDecals;
 
         // Maps menu item text to a clothing slot ID
         private static readonly Dictionary<string, int> MenuItemMap = new()
@@ -73,6 +62,10 @@ namespace outfitToggler
             { "Visor",    15 },
             { "Jacket",   16 },
             { "Bag O/C",  17 },
+            { "Face",     FaceAction },
+            { "Arms",     19 },
+            { "Undershirt", 20 },
+            { "Decals",   21 },
         };
         // Keep the original setting names for existing user configurations.
         private static readonly Dictionary<int, string> QuickKeySettings = new()
@@ -93,7 +86,11 @@ namespace outfitToggler
             { 14, "toggShirt" },
             { 15, "toggVisor" },
             { 16, "toggJacket" },
-            { 17, "toggBagOpenClose" }
+            { 17, "toggBagOpenClose" },
+            { FaceAction, "toggFace" },
+            { 19, "toggArms" },
+            { 20, "toggUndershirt" },
+            { 21, "toggDecals" }
         };
 
         // The original quick keys remain usable even if their INI entries are missing.
@@ -131,6 +128,9 @@ namespace outfitToggler
                 string defaultKey = DefaultQuickKeys.TryGetValue(setting.Key, out string existingKey)
                     ? existingKey
                     : "None";
+                if (setting.Key >= FaceAction && !ini.DoesKeyExist("Keybindings", setting.Value))
+                    ini.Write("Keybindings", setting.Value, defaultKey);
+
                 _quickKeys[setting.Key] = ParseKey(kc, ini.ReadString("Keybindings", setting.Value, defaultKey));
             }
         }
@@ -145,18 +145,6 @@ namespace outfitToggler
             {
                 return Keys.None;
             }
-        }
-
-        private static void LoadConfig()
-        {
-            var ini = InitialiseFile();
-            _mShoes     = ini.ReadInt32("Clothing", "mShoes",     34);
-            _fShoes     = ini.ReadInt32("Clothing", "fShoes",     35);
-            _mPants     = ini.ReadInt32("Clothing", "mPants",     61);
-            _fPants     = ini.ReadInt32("Clothing", "fPants",     14);
-            _undershirt = ini.ReadInt32("Clothing", "Undershirt", 15);
-            _fShirt     = ini.ReadInt32("Clothing", "fShirt",     74);
-            _mShirt     = ini.ReadInt32("Clothing", "mShirt",     252);
         }
 
         private static void LoadMappings()
@@ -179,7 +167,6 @@ namespace outfitToggler
         public static void Main()
         {
             LoadKeybindings();
-            LoadConfig();
             LoadMappings();
             BuildMenu();
             GameFiber.StartNew(ProcessMenus);
@@ -239,237 +226,135 @@ namespace outfitToggler
 
         #region Toggle helpers
 
-        // --- Props (hat, glasses, ear, watch, bracelet) ---
-        private static bool ToggleProp(int propSlot, ref int lastDraw, ref int lastTex)
-        {
-            var ped         = Game.LocalPlayer.Character;
-            int currentProp = NativeFunction.Natives.GetPedPropIndex<int>(ped, propSlot);
-            int currentTex  = NativeFunction.Natives.GetPedPropTextureIndex<int>(ped, propSlot);
-
-            if (currentProp == -1 && lastDraw == 0)
-            {
-                NothingToToggle();
-                return false;
-            }
-
-            if (currentProp == -1)
-            {
-                NativeFunction.Natives.SetPedPropIndex(ped, propSlot, lastDraw, lastTex, true);
-                lastDraw = 0;
-                lastTex  = 0;
-            }
-            else
-            {
-                lastDraw = currentProp;
-                lastTex  = currentTex;
-                NativeFunction.Natives.ClearPedProp(ped, propSlot);
-            }
-
-            return true;
-        }
-
-        // --- Simple on/off variation (mask, bag, necklace, vest) ---
-        private static bool ToggleVariationSimple(int comp, ref int lastDraw, ref int lastTex, int offValue = 0)
+        private static bool ToggleProp(int propSlot, OutfitComponentMappings mappings,
+            ref (int Draw, int Texture, int OffDrawable)? previous, int? fallback = -1)
         {
             var ped = Game.LocalPlayer.Character;
-            ped.GetVariation(comp, out int draw, out int tex);
+            int current = NativeFunction.Natives.GetPedPropIndex<int>(ped, propSlot);
 
-            if ((draw == -1 || draw == offValue) && lastDraw == 0)
+            if (previous.HasValue && current == previous.Value.OffDrawable)
             {
-                NothingToToggle();
-                return false;
-            }
-
-            if (draw == -1 || draw == offValue)
-            {
-                ped.SetVariation(comp, lastDraw, lastTex);
-                lastDraw = 0;
-                lastTex  = 0;
-            }
-            else
-            {
-                lastDraw = draw;
-                lastTex  = tex;
-                ped.SetVariation(comp, offValue, 0);
-            }
-
-            return true;
-        }
-
-        // --- Gender-value variation (shoes, pants) ---
-        private static bool ToggleVariationGender(int comp, int maleOff, int femaleOff,
-            ref int lastDraw, ref int lastTex)
-        {
-            int offValue = IsFemale() ? femaleOff : maleOff;
-            var ped      = Game.LocalPlayer.Character;
-            ped.GetVariation(comp, out int draw, out int tex);
-
-            if (draw == offValue && lastDraw == 0)
-            {
-                NothingToToggle();
-                return false;
-            }
-
-            if (draw == offValue)
-            {
-                ped.SetVariation(comp, lastDraw, lastTex);
-                lastDraw = 0;
-                lastTex  = 0;
-            }
-            else
-            {
-                lastDraw = draw;
-                lastTex  = tex;
-                ped.SetVariation(comp, offValue, 0);
-            }
-
-            return true;
-        }
-
-        // --- Dictionary-mapped variation (gloves, jackets, bags open/close) ---
-        private static bool ToggleVariationMapped(int comp,
-            Dictionary<int, int> maleMap, Dictionary<int, int> femaleMap,
-            ref int lastDraw, ref int lastTex)
-        {
-            var ped      = Game.LocalPlayer.Character;
-            var map      = IsFemale() ? femaleMap : maleMap;
-            ped.GetVariation(comp, out int draw, out int tex);
-
-            if (!map.ContainsKey(draw) && lastDraw == 0)
-            {
-                NothingToToggle();
-                return false;
-            }
-
-            if (!map.ContainsKey(draw) && lastDraw != 0)
-            {
-                ped.SetVariation(comp, lastDraw, lastTex);
-                lastDraw = 0;
-                lastTex  = 0;
+                var (draw, texture, _) = previous.Value;
+                NativeFunction.Natives.SetPedPropIndex(ped, propSlot, draw, texture, true);
+                previous = null;
                 return true;
             }
 
-            if (map.ContainsKey(draw) && lastDraw == 0)
+            int? offDrawable = mappings.GetOffDrawable(IsFemale(), current, fallback);
+            if (current < 0 || !offDrawable.HasValue || current == offDrawable.Value)
             {
-                lastDraw = draw;
-                lastTex  = tex;
-                ped.SetVariation(comp, map[draw], 0);
+                NothingToToggle();
+                return false;
+            }
+
+            int currentTexture = NativeFunction.Natives.GetPedPropTextureIndex<int>(ped, propSlot);
+            if (offDrawable.Value < 0)
+                NativeFunction.Natives.ClearPedProp(ped, propSlot);
+            else
+                NativeFunction.Natives.SetPedPropIndex(ped, propSlot, offDrawable.Value, currentTexture, true);
+
+            previous = (current, currentTexture, offDrawable.Value);
+            return true;
+        }
+
+        private static bool ChangeComponent(Ped ped, int component, OutfitComponentMappings mappings,
+            ref ComponentToggleState? previous, int? fallback = null, bool? remove = null,
+            bool preserveTexture = false)
+        {
+            ped.GetVariation(component, out int draw, out int texture);
+            int palette = NativeFunction.Natives.GetPedPaletteVariation<int>(ped, component);
+            int? offDrawable = mappings.GetOffDrawable(IsFemale(), draw, fallback);
+            bool isRemoved = previous.HasValue
+                ? (draw, texture, palette) == previous.Value.Off
+                : draw == offDrawable && texture == 0 && palette == 0;
+
+            if (remove == isRemoved)
+                return false;
+
+            if (isRemoved)
+            {
+                var saved = previous;
+                previous = null;
+                if (!saved.HasValue)
+                    return false;
+
+                var (savedDraw, savedTexture, savedPalette) = saved.Value.Original;
+                if (!NativeFunction.Natives.IsPedComponentVariationValid<bool>(ped, component, savedDraw, savedTexture))
+                    return false;
+
+                NativeFunction.Natives.SetPedComponentVariation(ped, component, savedDraw, savedTexture, savedPalette);
                 return true;
             }
+
+            if (draw < 0 || !offDrawable.HasValue || offDrawable.Value < -1)
+                return false;
+
+            if (offDrawable.Value == -1)
+            {
+                // Legacy Gloves mappings can pass -1 to RAGE's component setter.
+                ped.SetVariation(component, -1, 0);
+            }
+            else
+            {
+                int offTexture = preserveTexture ? texture : 0;
+                if (preserveTexture &&
+                    !NativeFunction.Natives.IsPedComponentVariationValid<bool>(ped, component, offDrawable.Value, offTexture))
+                    offTexture = 0;
+
+                if (!NativeFunction.Natives.IsPedComponentVariationValid<bool>(ped, component, offDrawable.Value, offTexture))
+                    return false;
+
+                NativeFunction.Natives.SetPedComponentVariation(ped, component, offDrawable.Value, offTexture, 0);
+            }
+
+            ped.GetVariation(component, out int appliedDraw, out int appliedTexture);
+            int appliedPalette = NativeFunction.Natives.GetPedPaletteVariation<int>(ped, component);
+            if ((draw, texture, palette) == (appliedDraw, appliedTexture, appliedPalette))
+                return false;
+
+            previous = new ComponentToggleState
+            {
+                Original = (draw, texture, palette),
+                Off = (appliedDraw, appliedTexture, appliedPalette)
+            };
+            return true;
+        }
+
+        private static bool ToggleComponent(int component, OutfitComponentMappings mappings,
+            ref ComponentToggleState? previous, int? fallback = null, bool preserveTexture = false)
+        {
+            if (ChangeComponent(Game.LocalPlayer.Character, component, mappings, ref previous, fallback,
+                preserveTexture: preserveTexture))
+                return true;
 
             NothingToToggle();
             return false;
         }
 
-        // --- Dictionary-mapped prop (visor) ---
-        private static bool TogglePropMapped(int propSlot,
-            Dictionary<int, int> maleMap, Dictionary<int, int> femaleMap,
-            ref int lastDraw, ref int lastTex)
-        {
-            var ped      = Game.LocalPlayer.Character;
-            var map      = IsFemale() ? femaleMap : maleMap;
-            int current  = NativeFunction.Natives.GetPedPropIndex<int>(ped, propSlot);
-            int currentTex = NativeFunction.Natives.GetPedPropTextureIndex<int>(ped, propSlot);
-
-            if (!map.ContainsKey(current) && lastDraw == 0)
-            {
-                NothingToToggle();
-                return false;
-            }
-
-            if (!map.ContainsKey(current) && lastDraw != 0)
-            {
-                NativeFunction.Natives.SetPedPropIndex(ped, propSlot, lastDraw, lastTex, true);
-                lastDraw = 0;
-                lastTex  = 0;
-                return true;
-            }
-
-            if (map.ContainsKey(current) && lastDraw == 0)
-            {
-                lastDraw = current;
-                lastTex  = currentTex;
-                int offProp = map[current];
-                if (offProp < 0)
-                    NativeFunction.Natives.ClearPedProp(ped, propSlot);
-                else
-                    NativeFunction.Natives.SetPedPropIndex(ped, propSlot, offProp, currentTex, true);
-                return true;
-            }
-
-            NothingToToggle();
-            return false;
-        }
-
-        // --- Shirt (also toggles undershirt + decal) ---
+        // Shirt restores only the layers it removed that haven't been toggled separately.
         private static bool ToggleShirt()
         {
-            var ped      = Game.LocalPlayer.Character;
-            int offValue = IsFemale() ? _fShirt : _mShirt;
-            ped.GetVariation(11, out int draw, out int tex);
-
-            if (draw == offValue && _lastShirtDraw == 0)
-            {
-                NothingToToggle();
+            var ped = Game.LocalPlayer.Character;
+            if (!ToggleComponent(11, _mappings.Shirt, ref _lastShirt))
                 return false;
-            }
 
-            if (draw == offValue)
+            if (_lastShirt.HasValue)
             {
-                ped.SetVariation(11, _lastShirtDraw,      _lastShirtTex);
-                ped.SetVariation(8,  _lastUndershirtDraw, _lastUndershirtTex);
-                ped.SetVariation(10, _lastDecalDraw,      _lastDecalTex);
-                _lastShirtDraw      = 0; _lastShirtTex      = 0;
-                _lastUndershirtDraw = 0; _lastUndershirtTex = 0;
-                _lastDecalDraw      = 0; _lastDecalTex      = 0;
+                _shirtRemovedUndershirt = ChangeComponent(ped, 8, _mappings.Undershirt, ref _lastUndershirt, remove: true);
+                _shirtRemovedDecals = ChangeComponent(ped, 10, _mappings.Decals, ref _lastDecals, 0, remove: true);
             }
             else
             {
-                ped.GetVariation(8,  out int usDraw,    out int usTex);
-                ped.GetVariation(10, out int decalDraw, out int decalTex);
-                _lastShirtDraw      = draw;      _lastShirtTex      = tex;
-                _lastUndershirtDraw = usDraw;    _lastUndershirtTex = usTex;
-                _lastDecalDraw      = decalDraw; _lastDecalTex      = decalTex;
-                ped.SetVariation(11, offValue,      0);
-                ped.SetVariation(8,  _undershirt,   0);
-                ped.SetVariation(10, 0,             0);
+                if (_shirtRemovedUndershirt)
+                    ChangeComponent(ped, 8, _mappings.Undershirt, ref _lastUndershirt, remove: false);
+                if (_shirtRemovedDecals)
+                    ChangeComponent(ped, 10, _mappings.Decals, ref _lastDecals, 0, remove: false);
+                _shirtRemovedUndershirt = _shirtRemovedDecals = false;
             }
 
             return true;
         }
 
-        // --- Hair ---
-        private static bool ToggleHair()
-        {
-            var ped = Game.LocalPlayer.Character;
-            var map = IsFemale() ? _mappings.Hair.Female : _mappings.Hair.Male;
-            ped.GetVariation(2, out int draw, out int tex);
-
-            if (!map.ContainsKey(draw) && _lastHairDraw == 0)
-            {
-                NothingToToggle();
-                return false;
-            }
-
-            if (!map.TryGetValue(draw, out int value))
-            {
-                ped.SetVariation(2, _lastHairDraw, _lastHairTex);
-                _lastHairDraw = 0;
-                _lastHairTex = 0;
-                return true;
-            }
-
-            if (_lastHairDraw == 0)
-            {
-                _lastHairDraw = draw;
-                _lastHairTex = tex;
-                ped.SetVariation(2, value, tex);
-                return true;
-            }
-
-            NothingToToggle();
-            return false;
-        }
         #endregion
 
         #region SwitchClothing dispatcher
@@ -478,71 +363,70 @@ namespace outfitToggler
             switch (id)
             {
                 case 1:  // Hair
-                    if (ToggleHair())
+                    if (ToggleComponent(2, _mappings.Hair, ref _lastHair, preserveTexture: true))
                         PlayAnim("clothingtie", "check_out_a", 51, 2000);
                     break;
 
                 case 2:  // Bag (on/off)
-                    if (ToggleVariationSimple(5, ref _lastBagDraw, ref _lastBagTex))
+                    if (ToggleComponent(5, _mappings.Bag, ref _lastBag, 0))
                         PlayAnim("clothingtie", "try_tie_negative_a", 51, 1600);
                     break;
 
                 case 3:  // Glasses
-                    // A Glasses mapping lets the XML select an "off" prop instead of clearing it.
-                    bool glassesToggled = _mappings.Glasses.Male.Count > 0 || _mappings.Glasses.Female.Count > 0
-                        ? TogglePropMapped(1, _mappings.Glasses.Male, _mappings.Glasses.Female, ref _lastGlassesDraw, ref _lastGlassesTex)
-                        : ToggleProp(1, ref _lastGlassesDraw, ref _lastGlassesTex);
-                    if (glassesToggled)
+                    int? glassesFallback = _mappings.Glasses.Male.Count == 0 && _mappings.Glasses.Female.Count == 0
+                        ? -1
+                        : (int?)null;
+                    if (ToggleProp(1, _mappings.Glasses, ref _lastGlasses, glassesFallback))
                         PlayAnim("clothingspecs", "take_off", 51, 1400);
                     break;
 
                 case 4:  // Ear
-                    if (ToggleProp(2, ref _lastEarDraw, ref _lastEarTex))
+                    if (ToggleProp(2, _mappings.Ear, ref _lastEar))
                         PlayAnim("mp_cp_stolen_tut", "b_think", 51, 900);
                     break;
 
                 case 5:  // Necklace
-                    if (ToggleVariationSimple(7, ref _lastNeckDraw, ref _lastNeckTex))
+                    if (ToggleComponent(7, _mappings.Necklace, ref _lastNeck, 0))
                         PlayAnim("clothingtie", "try_tie_positive_a", 51, 2100);
                     break;
 
                 case 6:  // Bracelet
-                    if (ToggleProp(7, ref _lastBraceletDraw, ref _lastBraceletTex))
+                    if (ToggleProp(7, _mappings.Bracelet, ref _lastBracelet))
                         PlayAnim("nmt_3_rcm-10", "cs_nigel_dual-10", 51, 1200);
                     break;
 
                 case 7:  // Watch
-                    if (ToggleProp(6, ref _lastWatchDraw, ref _lastWatchTex))
+                    if (ToggleProp(6, _mappings.Watch, ref _lastWatch))
                         PlayAnim("nmt_3_rcm-10", "cs_nigel_dual-10", 51, 1200);
                     break;
 
                 case 8:  // Vest
-                    if (ToggleVariationSimple(9, ref _lastVestDraw, ref _lastVestTex))
+                    if (ToggleComponent(9, _mappings.Vest, ref _lastVest, 0))
                         PlayAnim("clothingtie", "try_tie_negative_a", 51, 1200);
                     break;
 
                 case 9:  // Mask
-                    if (ToggleVariationSimple(1, ref _lastMaskDraw, ref _lastMaskTex))
+                    if (ToggleComponent(1, _mappings.Mask, ref _lastMask, 0))
                         PlayAnim("anim@heists@ornate_bank@grab_cash", "intro", 51, 800);
                     break;
 
                 case 10: // Shoes
-                    if (ToggleVariationGender(6, _mShoes, _fShoes, ref _lastShoesDraw, ref _lastShoesTex))
+                    if (ToggleComponent(6, _mappings.Shoes, ref _lastShoes))
                         PlayAnim("random@domestic", "pickup_low", 0, 1200);
                     break;
 
                 case 11: // Hat
-                    if (ToggleProp(0, ref _lastHatDraw, ref _lastHatTex))
+                    if (ToggleProp(0, _mappings.Hat, ref _lastHat))
                         PlayAnim("mp_masks@standard_car@ds@", "put_on_mask", 51, 600);
                     break;
 
                 case 12: // Gloves
-                    if (ToggleVariationMapped(3, _mappings.Gloves.Male, _mappings.Gloves.Female, ref _lastGlovesDraw, ref _lastGlovesTex))
+                    if (ToggleComponent(3, _mappings.Gloves, ref _lastGloves))
                         PlayAnim("nmt_3_rcm-10", "cs_nigel_dual-10", 51, 1200);
                     break;
 
                 case 13: // Pants
-                    if (ToggleVariationGender(4, _mPants, _fPants, ref _lastPantsDraw, ref _lastPantsTex))
+                    if (ToggleComponent(4, _mappings.Pants, ref _lastPants))
                         PlayAnim("re@construction", "out_of_breath", 51, 1300);
                     break;
 
@@ -552,18 +436,36 @@ namespace outfitToggler
                     break;
 
                 case 15: // Visor (prop slot 0)
-                    if (TogglePropMapped(0, _mappings.Visor.Male, _mappings.Visor.Female, ref _lastVisorDraw, ref _lastVisorTex))
+                    if (ToggleProp(0, _mappings.Visor, ref _lastVisor, fallback: null))
                         PlayAnim("mp_masks@standard_car@ds@", "put_on_mask", 51, 600);
                     break;
 
                 case 16: // Jacket
-                    if (ToggleVariationMapped(11, _mappings.Jackets.Male, _mappings.Jackets.Female, ref _lastJacketsDraw, ref _lastJacketsTex))
+                    if (ToggleComponent(11, _mappings.Jackets, ref _lastJackets))
                         PlayAnim("missmic4", "michael_tux_fidget", 51, 1500);
                     break;
 
                 case 17: // Bag open/close
-                    if (ToggleVariationMapped(5, _mappings.Bags.Male, _mappings.Bags.Female, ref _lastBagsDraw, ref _lastBagsTex))
+                    if (ToggleComponent(5, _mappings.Bags, ref _lastBags))
                         PlayAnim("anim@heists@ornate_bank@grab_cash", "intro", 51, 1600);
+                    break;
+
+                case FaceAction: // Face
+                    ToggleComponent(0, _mappings.Face, ref _lastFace, 0);
+                    break;
+
+                case 19: // Arms
+                    ToggleComponent(3, _mappings.Arms, ref _lastArms, 0);
+                    break;
+
+                case 20: // Undershirt
+                    if (ToggleComponent(8, _mappings.Undershirt, ref _lastUndershirt))
+                        _shirtRemovedUndershirt = false;
+                    break;
+
+                case 21: // Decals
+                    if (ToggleComponent(10, _mappings.Decals, ref _lastDecals, 0))
+                        _shirtRemovedDecals = false;
                     break;
 
                 default:

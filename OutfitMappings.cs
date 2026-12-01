@@ -19,6 +19,15 @@ namespace outfitToggler
         [XmlAttribute("name")]
         public string Name { get; set; } = string.Empty;
 
+        [XmlAttribute("defaultOff")]
+        public int DefaultOff { get; set; } = -1;
+
+        [XmlAttribute("maleDefaultOff")]
+        public int MaleDefaultOff { get; set; } = -1;
+
+        [XmlAttribute("femaleDefaultOff")]
+        public int FemaleDefaultOff { get; set; } = -1;
+
         [XmlArray("Male")]
         [XmlArrayItem("Entry")]
         public List<OutfitMapEntryXml> Male { get; set; } = new();
@@ -39,8 +48,21 @@ namespace outfitToggler
 
     public class OutfitComponentMappings
     {
+        public int? DefaultOff { get; set; }
+        public int? MaleDefaultOff { get; set; }
+        public int? FemaleDefaultOff { get; set; }
+
         public Dictionary<int, int> Male { get; set; } = new();
         public Dictionary<int, int> Female { get; set; } = new();
+
+        internal int? GetOffDrawable(bool isFemale, int drawable, int? fallback)
+        {
+            var map = isFemale ? Female : Male;
+            if (map.TryGetValue(drawable, out int offDrawable))
+                return offDrawable;
+
+            return (isFemale ? FemaleDefaultOff : MaleDefaultOff) ?? DefaultOff ?? fallback;
+        }
     }
 
     public class OutfitMappingsData
@@ -51,6 +73,21 @@ namespace outfitToggler
         public OutfitComponentMappings Glasses { get; set; } = new();
         public OutfitComponentMappings Visor { get; set; } = new();
         public OutfitComponentMappings Hair { get; set; } = new();
+        public OutfitComponentMappings Face { get; set; } = new();
+        public OutfitComponentMappings Arms { get; set; } = new();
+        public OutfitComponentMappings Undershirt { get; set; } = new();
+        public OutfitComponentMappings Decals { get; set; } = new();
+        public OutfitComponentMappings Bag { get; set; } = new();
+        public OutfitComponentMappings Ear { get; set; } = new();
+        public OutfitComponentMappings Necklace { get; set; } = new();
+        public OutfitComponentMappings Bracelet { get; set; } = new();
+        public OutfitComponentMappings Watch { get; set; } = new();
+        public OutfitComponentMappings Vest { get; set; } = new();
+        public OutfitComponentMappings Mask { get; set; } = new();
+        public OutfitComponentMappings Shoes { get; set; } = new();
+        public OutfitComponentMappings Hat { get; set; } = new();
+        public OutfitComponentMappings Pants { get; set; } = new();
+        public OutfitComponentMappings Shirt { get; set; } = new();
     }
 
     internal static class OutfitMappingsLoader
@@ -90,19 +127,40 @@ namespace outfitToggler
                 Gloves = ToRuntime(componentMap["Gloves"]),
                 Bags = ToRuntime(componentMap["Bags"]),
                 Jackets = ToRuntime(componentMap["Jackets"]),
-                // Optional to keep existing mapping files compatible.  When absent,
-                // glasses retain the original clear-prop behavior.
-                Glasses = componentMap.TryGetValue("Glasses", out var glasses)
-                    ? ToRuntime(glasses)
-                    : new OutfitComponentMappings(),
+                Glasses = LoadOptional("Glasses"),
                 Visor = ToRuntime(componentMap["Visor"]),
-                Hair = ToRuntime(componentMap["Hair"])
+                Hair = ToRuntime(componentMap["Hair"]),
+                Face = LoadOptional("Face"),
+                Arms = LoadOptional("Arms"),
+                Undershirt = LoadOptional("Undershirt"),
+                Decals = LoadOptional("Decals"),
+                Bag = LoadOptional("Bag"),
+                Ear = LoadOptional("Ear"),
+                Necklace = LoadOptional("Necklace"),
+                Bracelet = LoadOptional("Bracelet"),
+                Watch = LoadOptional("Watch"),
+                Vest = LoadOptional("Vest"),
+                Mask = LoadOptional("Mask"),
+                Shoes = LoadOptional("Shoes"),
+                Hat = LoadOptional("Hat"),
+                Pants = LoadOptional("Pants"),
+                Shirt = LoadOptional("Shirt")
             };
+
+            OutfitComponentMappings LoadOptional(string name) =>
+                componentMap.TryGetValue(name, out var component)
+                    ? ToRuntime(component)
+                    : new OutfitComponentMappings();
         }
 
         private static OutfitComponentMappings ToRuntime(OutfitComponentXml source)
         {
-            var result = new OutfitComponentMappings();
+            var result = new OutfitComponentMappings
+            {
+                DefaultOff = ToDrawable(source.DefaultOff),
+                MaleDefaultOff = ToDrawable(source.MaleDefaultOff),
+                FemaleDefaultOff = ToDrawable(source.FemaleDefaultOff)
+            };
 
             foreach (var entry in source.Male)
                 result.Male[entry.On - 1] = entry.Off - 1;
@@ -112,5 +170,7 @@ namespace outfitToggler
 
             return result;
         }
+
+        private static int? ToDrawable(int value) => value >= 0 ? value - 1 : (int?)null;
     }
 }
